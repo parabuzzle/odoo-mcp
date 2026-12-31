@@ -14,6 +14,8 @@ For ChatGPT and other remote MCP clients, build the Docker image and expose
 `/mcp` through your HTTPS reverse proxy. The optional HTTP service supports
 configurable OIDC sign-in, dynamic OAuth registration (CIMD and DCR), explicit
 user allowlists, encrypted OAuth persistence, and mounted secret files.
+For unattended agents, configure [optional bearer tokens](docs/http-service.md#agent-bearer-tokens)
+through `MCP_AGENT_TOKENS` alongside OAuth.
 It serves one configured Odoo connection and exposes read tools by default;
 operators explicitly enable individual write tools.
 

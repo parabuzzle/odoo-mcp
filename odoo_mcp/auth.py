@@ -2,7 +2,9 @@
 
 import base64
 import hashlib
+import hmac
 import math
+import re
 import time
 from contextlib import asynccontextmanager
 
@@ -11,7 +13,7 @@ import anyio
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from fastmcp.server.auth.auth import PrivateKeyJWTClientAuthenticator
+from fastmcp.server.auth.auth import AccessToken, PrivateKeyJWTClientAuthenticator
 from fastmcp.server.auth.oidc_proxy import OIDCProxy
 from key_value.aio.stores.filetree import (
     FileTreeStore, FileTreeV1CollectionSanitizationStrategy,
@@ -134,6 +136,21 @@ class OdooOAuthProvider(OIDCProxy):
         if identity is None or not valid_identity_claims(identity.claims, self.config):
             raise TokenError("invalid_grant", "This account is not authorized for this Odoo connection")
         return None  # Do not copy identity information into client-visible JWTs.
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        # Only resource requests accept agent credentials. OAuth grant loading,
+        # refresh and revocation continue to handle OAuth tokens exclusively.
+        if not token.startswith("omcp_"):
+            return await super().verify_token(token)
+        if not re.fullmatch(r"omcp_[0-9a-f]{64}", token):
+            return None
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        for name, expected in self.config.agent_token_hashes:
+            if hmac.compare_digest(digest, expected):
+                subject = f"agent:{name}"
+                return AccessToken(token=token, client_id=subject, scopes=["openid"],
+                                   claims={"sub": subject})
+        return None
 
     async def load_access_token(self, token):
         async with self._grant_lock:

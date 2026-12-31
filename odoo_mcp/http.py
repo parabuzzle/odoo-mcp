@@ -51,6 +51,7 @@ class SecretRedactor(logging.Filter):
         for secret in self.secrets:
             text = text.replace(secret, "[REDACTED]")
         text = re.sub(r"(?i)Bearer\s+[^\s\"']+", "Bearer [REDACTED]", text)
+        text = re.sub(r"omcp_[a-f0-9]{64}", "[REDACTED]", text)
         text = re.sub(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED JWT]", text)
         return text
 
@@ -154,7 +155,8 @@ class OdooHTTPTool(Tool):
         except anyio.WouldBlock:
             return ToolResult(content="Service is busy; retry later", is_error=True)
         started = time.monotonic()
-        subject = hashlib.sha256(str(identity.claims.get("sub", "")).encode()).hexdigest()[:16]
+        subject = (identity.client_id if identity.token.startswith("omcp_") else
+                   hashlib.sha256(str(identity.claims.get("sub", "")).encode()).hexdigest()[:16])
 
         def execute():
             # OdooRPC is synchronous and its shared session is not thread-safe.

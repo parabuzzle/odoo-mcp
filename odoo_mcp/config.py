@@ -1,6 +1,8 @@
 """Configuration shared by stdio and the optional HTTP service."""
 
+import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -39,6 +41,27 @@ def csv_setting(name: str) -> frozenset[str]:
     return frozenset(x.strip() for x in setting(name).split(",") if x.strip())
 
 
+def agent_token_hashes() -> tuple[tuple[str, str], ...]:
+    """Read named SHA-256 digests without silently collapsing duplicate keys."""
+    raw = setting("MCP_AGENT_TOKENS", "{}")
+    try:
+        pairs = json.loads(raw, object_pairs_hook=tuple)
+        if not isinstance(pairs, tuple):
+            raise ValueError
+        names, digests = set(), set()
+        for name, digest in pairs:
+            if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name)
+                    or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                    or name in names or digest in digests):
+                raise ValueError
+            names.add(name)
+            digests.add(digest)
+        return pairs
+    except (ValueError, RecursionError):
+        raise ValueError("MCP_AGENT_TOKENS requires a JSON object of unique agent names "
+                         "and unique lowercase SHA-256 hex digests") from None
+
+
 @dataclass(frozen=True)
 class HTTPSettings:
     public_url: str
@@ -54,6 +77,7 @@ class HTTPSettings:
     token_endpoint_auth_method: str = "client_secret_basic"
     oidc_provider: str = "generic"
     workspace_domain: str = ""
+    agent_token_hashes: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
     @classmethod
     def from_env(cls):
@@ -103,4 +127,5 @@ class HTTPSettings:
             token_endpoint_auth_method=method,
             oidc_provider=provider,
             workspace_domain=domain,
+            agent_token_hashes=agent_token_hashes(),
         )

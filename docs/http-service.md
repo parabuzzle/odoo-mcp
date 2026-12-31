@@ -44,7 +44,7 @@ expiry, and publish its JWKS. We verify ID tokens against the registered client
 ID, including for providers with opaque access tokens. For email allowlists,
 the provider must emit `email_verified: true`; otherwise use subject IDs.
 Restrict the provider application to the intended organization/users and enable
-MFA there. The local allowlist is enforced again on every authenticated request.
+MFA there. The local OIDC allowlist is enforced again on every OAuth-authenticated request.
 
 Refresh requires the provider to return refresh tokens. Some providers require
 `offline_access` in `MCP_OIDC_SCOPES` or provider-side offline-access settings.
@@ -54,6 +54,51 @@ Once deployed, add `https://odoo-mcp.example.com/mcp` to ChatGPT and select OAut
 Use CIMD or DCR without manually supplying client credentials. Complete sign-in
 and the consent screen. Registration alone never grants Odoo access. Discovery
 and protocol endpoints live at the origin root; do not mount behind a URL prefix.
+
+## Agent bearer tokens
+
+Agents that can send an Authorization header can use a dedicated credential
+on the same HTTPS `/mcp` endpoint. OIDC configuration and its user allowlist
+remain required. Agent tokens authenticate independently of that allowlist,
+Google Workspace membership and MFA. Each agent gets the same Odoo user,
+company and tools as OAuth users, **including all enabled writes**.
+Use a distinct credential per agent and service.
+
+Generate a token in a private shell and put the complete value (including
+`omcp_` and 64 lowercase hex characters) in Ansible Vault. This example
+writes to a new encrypted variable file without printing the token:
+
+```sh
+( set -o pipefail
+  openssl rand -hex 32 | sed 's/^/omcp_/' | tr -d '\n' |
+    ansible-vault encrypt_string --stdin-name vault_odoo_codex_token
+) > codex-token.vault.yml
+```
+
+Load that file with your other Vault variables. In the **server** container's
+environment, pass a JSON object mapping names to SHA-256 digests of the full
+tokens, without a trailing newline. For example, in an Ansible container task:
+
+```yaml
+env:
+  MCP_AGENT_TOKENS: "{{ {'codex': (vault_odoo_codex_token | hash('sha256'))} | to_json }}"
+```
+
+In the **agent's** environment, set `ODOO_MCP_TOKEN` to the original
+`{{ vault_odoo_codex_token }}` and configure its MCP client to send
+`Authorization: Bearer <token>`. Keep secret-bearing tasks under `no_log: true`.
+Never pass the Odoo API key to the agent.
+
+Names must be 1–64 ASCII letters, digits, dots, underscores or hyphens and
+start with a letter or digit. Duplicate names or digests and malformed
+configuration prevent startup. Omit the variable or use `{}` to disable
+agent access. The mounted `MCP_AGENT_TOKENS_FILE` alternative uses the same JSON.
+
+Tokens have no automatic expiry. To rotate or revoke, replace or remove the
+entry and recreate the container with the updated environment. A Docker
+restart alone keeps the old environment. For mounted files, restart after
+updating the file. OAuth `/revoke` and signing-key rotation do not invalidate
+agent tokens.
 
 ## MCP 2 upgrade
 
@@ -95,6 +140,7 @@ The HTTP service deliberately does not load a repository `.env` file.
 | `MCP_GOOGLE_WORKSPACE_DOMAIN` | Required exact domain for Google; matched against signed `hd` |
 | `MCP_OIDC_CLIENT_SECRET_FILE` | Mounted OIDC application secret |
 | `MCP_OAUTH_SIGNING_KEY_FILE` | Mounted high-entropy secret, at least 32 bytes; generate with `secrets.token_urlsafe(48)` |
+| `MCP_AGENT_TOKENS` | Optional JSON object of agent names to SHA-256 hex digests, disabled by default |
 | `MCP_ALLOWED_SUBJECTS` | Comma-separated exact OIDC subject IDs (preferred) |
 | `MCP_ALLOWED_EMAILS` | Alternatively, comma-separated exact verified emails; case-insensitive |
 | `MCP_OIDC_SCOPES` | Default `openid profile email`; add `offline_access` if your provider needs it |
@@ -217,7 +263,7 @@ startup. Deployment acceptance should include a real ChatGPT authorization and
 one read tool, followed by reconnect/revocation checks. Offline tests use fake
 OIDC/Odoo services and do not establish compatibility with your chosen provider.
 
-Audit logs contain tool names, a hash of the authenticated subject, outcome, and
+Audit logs contain tool names, the hashed OAuth subject or `agent:<name>`, outcome, and
 elapsed time. They omit tool arguments/results. Secrets are redacted from legacy
 logs, and raw RPC exceptions are not returned through HTTP tool results.
 

@@ -403,3 +403,57 @@ def test_remote_results_redact_secrets_and_mask_legacy_rpc_errors(setup):
         response = rpc(client, tokens["access_token"], "tools/call", {"name": "list_projects", "arguments": {}})
         assert response.json()["result"]["isError"] is True
         assert "raw-private-rpc-details" not in response.text
+
+
+def test_agent_tokens_and_oauth_coexist(setup, monkeypatch, caplog, tmp_path):
+    from odoo_mcp.config import agent_token_hashes
+
+    config, _ = setup
+    token = "omcp_" + "a" * 64
+    second = "omcp_" + "b" * 64
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    raw = json.dumps({"codex": digest, "builder": hashlib.sha256(second.encode()).hexdigest()})
+    monkeypatch.delenv("MCP_AGENT_TOKENS_FILE", raising=False)
+    monkeypatch.setenv("MCP_AGENT_TOKENS", raw)
+    enabled = replace(config, agent_token_hashes=agent_token_hashes())
+    assert digest not in repr(enabled)
+    caplog.set_level("INFO", logger="odoo-mcp.audit")
+    client, backend, _ = make_client(enabled)
+    with client:
+        for bad in (token[:-1], token + "a", digest, "omcp_" + digest, "omcp_" + "c" * 64):
+            assert rpc(client, bad).status_code == 401
+        assert rpc(client, second).status_code == 200
+        assert rpc(client, token, "tools/call", {"name": "list_projects", "arguments": {}}).json()[
+            "result"]["content"][0]["text"] == "fake Odoo response"
+        denied = rpc(client, token, "tools/call", {"name": "create_task", "arguments": {"name": "no"}})
+        assert denied.json()["result"]["isError"]
+        assert backend.calls == [("list_projects", {})]
+        assert "subject=agent:codex" in caplog.text
+        assert token not in caplog.text
+        _, oauth = login(client)
+        assert rpc(client, oauth["access_token"]).status_code == 200
+    with make_client(config)[0] as restarted:
+        assert rpc(restarted, token).status_code == 401
+        assert rpc(restarted, oauth["access_token"]).status_code == 200
+
+    path = tmp_path / "agents.json"
+    path.write_text(raw)
+    monkeypatch.setenv("MCP_AGENT_TOKENS_FILE", str(path))
+    with pytest.raises(ValueError, match="only one"):
+        agent_token_hashes()
+    monkeypatch.delenv("MCP_AGENT_TOKENS")
+    assert agent_token_hashes() == enabled.agent_token_hashes
+
+
+@pytest.mark.parametrize("raw", [
+    "", "null", "[]", "{", '{"bad name":"' + "a"*64 + '"}', '{"agent":123}',
+    '{"agent":"omcp_' + "a"*64 + '"}', '{"a":"' + "a"*64 + '","a":"' + "b"*64 + '"}',
+    json.dumps({"a": "b"*64, "b": "b"*64}),
+])
+def test_invalid_agent_tokens_fail_closed(monkeypatch, raw):
+    from odoo_mcp.config import agent_token_hashes
+
+    monkeypatch.delenv("MCP_AGENT_TOKENS_FILE", raising=False)
+    monkeypatch.setenv("MCP_AGENT_TOKENS", raw)
+    with pytest.raises(ValueError, match="MCP_AGENT_TOKENS"):
+        agent_token_hashes()
